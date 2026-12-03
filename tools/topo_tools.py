@@ -7,7 +7,7 @@ import cmocean
 def get_indices_2dcurvilinear(lon_grid, lat_grid, x, y):
     """This function returns the j,i indices for the grid point closest to the input lon(i,j),lat(i,j) coordinates."""
     """It returns the j,i indices."""
-    
+
     cost=np.fabs((lon_grid-x)**2 + (lat_grid-y)**2)
     costm=np.where(cost==cost.min())
     j0,i0 = costm[0][0], costm[1][0]
@@ -20,7 +20,7 @@ def get_indices_1dlatlon(lon_grid, lat_grid, x, y):
     lons = np.fabs(np.squeeze(lon_grid)-x)
     lonm = np.where(lons==lons.min())
     lats = np.fabs(np.squeeze(lat_grid)-y)
-    latm = np.where(lats==lats.min())  
+    latm = np.where(lats==lats.min())
     j0, i0 = latm[0][0], lonm[0][0]
     return j0,i0
 
@@ -56,8 +56,19 @@ class Region:
     def lat_bnds(self, scale=2):
         return self.south(scale=scale), self.north(scale=scale)
     def window(self, DS, widen=0):
-        Js,Is = get_indices(DS.lonh, DS.lath, self.west(), self.south())
-        Je,Ie = get_indices(DS.lonh, DS.lath, self.east(), self.north())
+        if self.north()>65.0:
+            J1,I1 = get_indices(DS.lonh, DS.lath, self.west(), self.south())
+            J2,I2 = get_indices(DS.lonh, DS.lath, self.east(), self.south())
+            J3,I3 = get_indices(DS.lonh, DS.lath, self.west(), self.north())
+            J4,I4 = get_indices(DS.lonh, DS.lath, self.east(), self.north())
+            Js = min(J1,J2,J3,J4)
+            Je = max(J1,J2,J3,J4)
+            Is = min(I1,I2,I3,I4)
+            Ie = max(I1,I2,I3,I4)
+
+        else:
+            Js,Is = get_indices(DS.lonh, DS.lath, self.west(), self.south())
+            Je,Ie = get_indices(DS.lonh, DS.lath, self.east(), self.north())
         nj,ni = DS.lath.shape[0], DS.lonh.shape[-1]
         Js, Is, Je, Ie = min(Js,Je), min(Is,Ie), max(Js,Je), max(Is,Ie) # Make sure indices are ordered
         Js,Is = max(0, Js - widen),max(0 , Is - widen)
@@ -80,10 +91,10 @@ class OM4_data:
 
 class GEBCO_data:
     """Structure for GEBCO data with corner coordinates for proper plotting, and elevation converted to depth"""
-    def __init__(self, gebco_file, lon='lon', lat='lat', height='elevation', scale=1.):
-        nc = netCDF4.Dataset(gebco_file) 
-        x = nc.variables[lon][:]
-        y = nc.variables[lat][:]
+    def __init__(self, gebco_file, lon='lon', lat='lat', height='elevation', scale=1.,coarsen=1):
+        nc = netCDF4.Dataset(gebco_file)
+        x = nc.variables[lon][::coarsen]
+        y = nc.variables[lat][::coarsen]
         dy, dx = y[1] - y[0], x[1] - x[0]
         self.nj, self.ni = len(y), len(x)
         self.res = self.ni//360
@@ -96,7 +107,7 @@ class GEBCO_data:
         self.latq = yq
         self.lonh = x
         self.lath = y
-        self.depth = - np.roll(nc[height][:]*scale, 120*self.res, axis=1)
+        self.depth = - np.roll(nc[height][::coarsen,::coarsen]*scale, 120*self.res, axis=1)
         print('GEBCO loaded with (nj,ni) = ', self.depth.shape, ' min(lon) = ',
               self.lonq.min(), ' max(lon) = ', self.lonq.max())
 
@@ -192,7 +203,7 @@ def divide_interval(start, end, sub_intervals):
 
 def map_region(region, vmin, vmax, GEBCO, OM4, OM5, title,
                gebco_contours=[0,500], cmap=cmocean.cm.deep, text_depths=True,
-               sill_check=None):
+               sill_check=None, edits=False, edits_dict=''):
     """This function maps a region comparing GEBCO, OM4 and OM5"""
 
     def locext():
@@ -238,6 +249,7 @@ def map_region(region, vmin, vmax, GEBCO, OM4, OM5, title,
 
     # MOM6 indices for OM5 grid
     M5js,M5is,M5je,M5ie = region.window(OM5, widen=1)
+
     print('OM5 model (js:je,is:ie) = %d:%d,%d:%d'%(M5js,M5je,M5is,M5ie))
 
     xlim,ylim = (region.lon_bnds()), (region.lat_bnds())
@@ -245,7 +257,7 @@ def map_region(region, vmin, vmax, GEBCO, OM4, OM5, title,
     # Add margins for annotations
     axlim,aylim = (region.lon_bnds(scale=2.1)), (region.lat_bnds(scale=2.1))
 
-    fig, ax = plt.subplots(2, 2, figsize=(14,10)) 
+    fig, ax = plt.subplots(2, 2, figsize=(14,10))
 
     # GEBCO
     thisax = ax[0,0]
@@ -279,7 +291,7 @@ def map_region(region, vmin, vmax, GEBCO, OM4, OM5, title,
                   axlim[0]<OM5.lonh[j,i] and OM5.lonh[j,i]<axlim[1] and text_depths):
                 thisax.text(OM5.lonh[j,i], OM5.lath[j,i], '%d,\n%d'%(j,i), color='m',
                            horizontalalignment='center', verticalalignment='center')
-        
+
     # OM4 topography
     thisax = ax[1,0]
     shade(thisax, OM4, M4is, M4ie, M4js, M4je, 'OM4 (final at runtime); GEBCO(cont)')
@@ -310,13 +322,16 @@ def map_region(region, vmin, vmax, GEBCO, OM4, OM5, title,
                 thisax.text(OM5.lonh[j,i], OM5.lath[j,i], '%.1f'%(OM5.depth[j,i]), color='r',
                            horizontalalignment='center', verticalalignment='center')
 
+    if edits:
+        # Include plot of externally provided dictionary of edits (different than above that includes edits generated internally).
+        plt.scatter(edits_dict['x'],edits_dict['y'],20,c=edits_dict['z'],vmin=vmin,vmax=vmax,cmap=cmap)
     plt.suptitle(title)
     plt.tight_layout()
 
 def broadview(OM4,OM5,xlim, ylim, vmin, vmax, title, om4=True, new=True):
     def locplot(x, y, z, title):
-        plt.figure(figsize=(20,8)) 
-        plt.pcolormesh(x, y, z, cmap=cmocean.cm.deep, vmin=vmin, vmax=vmax)  
+        plt.figure(figsize=(20,8))
+        plt.pcolormesh(x, y, z, cmap=cmocean.cm.deep, vmin=vmin, vmax=vmax)
         plt.gca().set_facecolor('lightgray')
         plt.xlabel('Longitude'); plt.ylabel('Latitude')
         cbar = plt.colorbar(pad=0.01, spacing='uniform', extend='max', shrink=0.95, orientation='vertical')
@@ -328,20 +343,20 @@ def broadview(OM4,OM5,xlim, ylim, vmin, vmax, title, om4=True, new=True):
         locplot(OM5.lonq, OM5.latq, zmask( OM5.depth ), 'OM5 1/4th %s after editing'%(title))
     if om4:
         locplot(OM4.lonq, OM4.latq, zmask( OM4.depth ), 'OM4 1/4th %s'%(title))
-        
+
 def compmasks(OM4,OM5,xlim,ylim):
-    
+
     LM4 = OM4.lath*0
     LM4[OM4.mask>0.]=1
-    
+
     LM5 = OM5.lath*0
     LM5[OM5.depth>0]=1
-    
+
     #Diff = LM5-LM4
     #Diff[(LM5==0) & (LM4==0)] = np.NaN
 
-    plt.figure(figsize=(20,8)) 
-    plt.pcolormesh(OM5.lonq, OM5.latq,LM5, cmap=cmocean.cm.amp, vmin=0, vmax=1)  
+    plt.figure(figsize=(20,8))
+    plt.pcolormesh(OM5.lonq, OM5.latq,LM5, cmap=cmocean.cm.amp, vmin=0, vmax=1)
     plt.gca().set_facecolor('lightgray')
     plt.xlabel('Longitude'); plt.ylabel('Latitude')
     cbar = plt.colorbar(pad=0.01, spacing='uniform', shrink=0.95, orientation='vertical')
